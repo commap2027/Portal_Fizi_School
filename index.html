@@ -356,6 +356,8 @@
         /* Controle de visualização do mapa (Pontos / Kernel / Ambos) — exclusivo do administrador */
         .map-view-control { display:none; background:rgba(10,17,21,.97); border:1px solid var(--color-primary); border-radius:8px; padding:8px; color:#f3f6f8; box-shadow:0 4px 15px rgba(0,0,0,.5); }
         .edit-mode .map-view-control { display:block; }
+        /* A regra global "canvas{max-width:100%}" zerava o canvas do kernel (painel do Leaflet tem largura 0) */
+        .leaflet-container canvas.leaflet-heatmap-layer { max-width:none !important; max-height:none !important; }
         .map-view-control .mvc-title { font-size:11px; font-weight:800; color:var(--color-primary); margin-bottom:6px; text-transform:uppercase; }
         .map-view-control .mvc-btns { display:flex; gap:4px; }
         .map-view-control button { background:#101a20; color:#f3f6f8; border:1px solid var(--color-primary); border-radius:4px; padding:5px 8px; font-size:11px; font-weight:700; cursor:pointer; }
@@ -1637,6 +1639,8 @@
                         radius: 28, blur: 22, maxZoom: 17, minOpacity: 0.35,
                         gradient: { 0.2: '#2b83ba', 0.4: '#abdda4', 0.6: '#ffffbf', 0.8: '#fdae61', 1.0: '#d7191c' }
                     }).addTo(map);
+                    if (mapKernelLayer._canvas) { mapKernelLayer._canvas.style.maxWidth = 'none'; mapKernelLayer._canvas.style.maxHeight = 'none'; }
+                    mapKernelLayer.redraw();
                 }
                 const legend = document.getElementById('map-legend-container');
                 if (legend) {
