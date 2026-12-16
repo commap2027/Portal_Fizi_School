@@ -225,47 +225,6 @@ def login_required(fn):
     return wrapper
 
 
-PUBLIC_DATASET_FIELDS = (
-    "How old is the child?",
-    "What is the child's gender?",
-    "Where the kid was born?",
-    "How does the child identify themselves?",
-    "What grade the kid is in?",
-    "Familia Classificação",
-    "Lat", "Long",
-    "How the child get to the Fizi School?/By foot",
-    "How the child get to the Fizi School?/Public transportation",
-    "How the child get to the Fizi School?/By a Car",
-    "Which meals do you kid has access during the weekend/Breakfast",
-    "Which meals do you kid has access during the weekend/Lunch",
-    "Which meals do you kid has access during the weekend/Dinner ",
-    "Which meals do you kid has access during the weekend/Dinner",
-    "Which meals do you kid has access at home during the week ( monday to friday) /Breakfast",
-    "Which meals do you kid has access at home during the week ( monday to friday) /Lunch",
-    "Which meals do you kid has access at home during the week ( monday to friday) /Dinner",
-    "Which meals do you kid has access at home during the week ( monday to friday) /Dinner ",
-)
-
-def public_dataset_payload(payload):
-    """Retorna somente campos analíticos; remove identificadores e reduz a precisão espacial."""
-    if not isinstance(payload, dict):
-        return {}
-    safe_rows = []
-    for row in payload.get("rows", []):
-        if not isinstance(row, dict):
-            continue
-        safe = {key: row[key] for key in PUBLIC_DATASET_FIELDS if key in row}
-        # A localização pública é generalizada para uma célula aproximada de ~1 km.
-        for coord in ("Lat", "Long"):
-            try:
-                value = float(safe[coord])
-                safe[coord] = round(value, 2)
-            except (KeyError, TypeError, ValueError):
-                safe.pop(coord, None)
-        safe_rows.append(safe)
-    return {"name": str(payload.get("name", "Base de dados")), "rows": safe_rows}
-
-
 @app.get("/")
 def index():
     return send_from_directory(BASE_DIR, "index.html")
@@ -405,17 +364,94 @@ def logout():
     return jsonify(ok=True)
 
 
+# ============================================================
+# DADOS RESTRITOS PARA USUÁRIOS AUTENTICADOS (NÃO ADMINISTRADORES)
+# ============================================================
+# O administrador continua recebendo a base completa. Usuários comuns recebem
+# apenas as colunas necessárias para gráficos e mapa, sem nome da criança,
+# identificadores, contatos ou qualquer outro campo do questionário, e com
+# as coordenadas generalizadas (arredondadas) para não revelar a casa exata.
+# O filtro é aplicado no SERVIDOR: o dado completo nunca sai do backend.
+
+USER_ALLOWED_COLUMNS = {
+    "How old is the child?",
+    "What is the child's gender?",
+    "Where the kid was born?",
+    "How does the child identify themselves?",
+    "What grade the kid is in?",
+    "Familia Classificação",
+    "Lat",
+    "Long",
+    "How the child get to the Fizi School?/By foot",
+    "How the child get to the Fizi School?/Public transportation",
+    "How the child get to the Fizi School?/By a Car",
+    "Which meals do you kid has access during the weekend/Breakfast",
+    "Which meals do you kid has access during the weekend/Lunch",
+    "Which meals do you kid has access during the weekend/Dinner",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Breakfast",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Lunch",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Dinner",
+}
+_USER_ALLOWED_NORMALIZED = {c.strip() for c in USER_ALLOWED_COLUMNS}
+_COORD_COLUMNS = {"Lat", "Long"}
+
+
+def _user_coord_decimals():
+    """Casas decimais das coordenadas para usuários (3 ≈ 110 m). Configurável no Environment."""
+    try:
+        return max(0, min(6, int(os.environ.get("USER_COORD_DECIMALS", "3"))))
+    except (TypeError, ValueError):
+        return 3
+
+
+def _generalize_coord(value, decimals):
+    """Arredonda a coordenada; valores vazios ou inválidos viram vazio."""
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return ""
+    if number != number or number in (float("inf"), float("-inf")):
+        return ""
+    return round(number, decimals)
+
+
+def sanitize_dataset_for_user(payload):
+    """Devolve uma cópia da base contendo somente os campos permitidos ao usuário comum."""
+    if not isinstance(payload, dict):
+        return {}
+    decimals = _user_coord_decimals()
+    safe_rows = []
+    for row in payload.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        safe = {}
+        for key, value in row.items():
+            if str(key).strip() not in _USER_ALLOWED_NORMALIZED:
+                continue
+            safe[key] = _generalize_coord(value, decimals) if str(key).strip() in _COORD_COLUMNS else value
+        safe_rows.append(safe)
+    return {
+        "name": payload.get("name"),
+        "importedAt": payload.get("importedAt"),
+        "rows": safe_rows,
+    }
+
+
 @app.get("/api/datasets")
 @login_required
 def list_datasets():
     try:
         with db() as conn:
             rows = conn.execute("SELECT payload FROM datasets ORDER BY name").fetchall()
-        if session.get("role") == "admin":
+        if session.get("is_admin"):
             datasets = [row["payload"] for row in rows]
+            scope = "full"
         else:
-            datasets = [public_dataset_payload(row["payload"]) for row in rows]
-        return jsonify(datasets=datasets)
+            datasets = [sanitize_dataset_for_user(row["payload"]) for row in rows]
+            scope = "restricted"
+        response = jsonify(datasets=datasets, scope=scope)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     except Exception:
         app.logger.exception("Não foi possível carregar as bases de dados")
         return jsonify(error="Não foi possível ler as bases de dados do PostgreSQL."), 500
