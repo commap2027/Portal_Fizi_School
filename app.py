@@ -225,6 +225,47 @@ def login_required(fn):
     return wrapper
 
 
+PUBLIC_DATASET_FIELDS = (
+    "How old is the child?",
+    "What is the child's gender?",
+    "Where the kid was born?",
+    "How does the child identify themselves?",
+    "What grade the kid is in?",
+    "Familia Classificação",
+    "Lat", "Long",
+    "How the child get to the Fizi School?/By foot",
+    "How the child get to the Fizi School?/Public transportation",
+    "How the child get to the Fizi School?/By a Car",
+    "Which meals do you kid has access during the weekend/Breakfast",
+    "Which meals do you kid has access during the weekend/Lunch",
+    "Which meals do you kid has access during the weekend/Dinner ",
+    "Which meals do you kid has access during the weekend/Dinner",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Breakfast",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Lunch",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Dinner",
+    "Which meals do you kid has access at home during the week ( monday to friday) /Dinner ",
+)
+
+def public_dataset_payload(payload):
+    """Retorna somente campos analíticos; remove identificadores e reduz a precisão espacial."""
+    if not isinstance(payload, dict):
+        return {}
+    safe_rows = []
+    for row in payload.get("rows", []):
+        if not isinstance(row, dict):
+            continue
+        safe = {key: row[key] for key in PUBLIC_DATASET_FIELDS if key in row}
+        # A localização pública é generalizada para uma célula aproximada de ~1 km.
+        for coord in ("Lat", "Long"):
+            try:
+                value = float(safe[coord])
+                safe[coord] = round(value, 2)
+            except (KeyError, TypeError, ValueError):
+                safe.pop(coord, None)
+        safe_rows.append(safe)
+    return {"name": str(payload.get("name", "Base de dados")), "rows": safe_rows}
+
+
 @app.get("/")
 def index():
     return send_from_directory(BASE_DIR, "index.html")
@@ -370,7 +411,11 @@ def list_datasets():
     try:
         with db() as conn:
             rows = conn.execute("SELECT payload FROM datasets ORDER BY name").fetchall()
-        return jsonify(datasets=[row["payload"] for row in rows])
+        if session.get("role") == "admin":
+            datasets = [row["payload"] for row in rows]
+        else:
+            datasets = [public_dataset_payload(row["payload"]) for row in rows]
+        return jsonify(datasets=datasets)
     except Exception:
         app.logger.exception("Não foi possível carregar as bases de dados")
         return jsonify(error="Não foi possível ler as bases de dados do PostgreSQL."), 500
