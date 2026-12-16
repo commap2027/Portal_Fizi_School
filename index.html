@@ -239,8 +239,6 @@
 
         /* Modo CMS / Editor */
         .admin-only { display: none !important; }
-        .map-mode-btn { border:1px solid #b8c5cc; border-radius:5px; padding:5px 8px; background:#fff; color:#18323d; font-size:11px; font-weight:800; cursor:pointer; }
-        .map-mode-btn:hover { background:#e8f1f4; }
         .edit-mode .admin-only { display: flex !important; }
         .edit-mode .editable {
             border: 2px dashed rgba(232, 170, 66, 0.6);
@@ -355,6 +353,14 @@
         .custom-theme-control { padding:8px; border-radius:8px; }
         .custom-theme-control select { max-width:190px; font-size:11px; padding:6px; }
         .leaflet-control-layers { font-size:11px; }
+        /* Controle de visualização do mapa (Pontos / Kernel / Ambos) — exclusivo do administrador */
+        .map-view-control { display:none; background:rgba(10,17,21,.97); border:1px solid var(--color-primary); border-radius:8px; padding:8px; color:#f3f6f8; box-shadow:0 4px 15px rgba(0,0,0,.5); }
+        .edit-mode .map-view-control { display:block; }
+        .map-view-control .mvc-title { font-size:11px; font-weight:800; color:var(--color-primary); margin-bottom:6px; text-transform:uppercase; }
+        .map-view-control .mvc-btns { display:flex; gap:4px; }
+        .map-view-control button { background:#101a20; color:#f3f6f8; border:1px solid var(--color-primary); border-radius:4px; padding:5px 8px; font-size:11px; font-weight:700; cursor:pointer; }
+        .map-view-control button.on { background:var(--color-primary); color:#130E0A; }
+        .map-kernel-ramp { display:inline-block; width:90px; height:10px; border-radius:5px; background:linear-gradient(90deg,#2b83ba,#abdda4,#ffffbf,#fdae61,#d7191c); vertical-align:middle; }
         .comparison-grid { grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:.7rem; }
         .sidebar-link { padding:.7rem .8rem; font-size:.84rem; border-radius:8px; }
         .sidebar .mb-8 { margin-bottom:1.1rem !important; }
@@ -1111,11 +1117,12 @@
         
         let map;
         let mapMarkers = [];
-        let riskHeatLayer = null;
         let schoolMarker = null;
         let schoolRadius = null;
         window.spatialFeatures = []; 
-        let currentMapTheme = 'kernel';
+        let currentMapTheme = 'nutricao';
+        let mapKernelLayer = null;
+        let mapViewMode = 'points'; // 'points' | 'kernel' | 'both' (somente administrador altera)
 
         changeLanguage('pt');
 
@@ -1166,23 +1173,13 @@
                         var container = L.DomUtil.create('div', 'leaflet-bar leaflet-control custom-theme-control');
                         container.innerHTML = `
                             <div style="font-size: 12px; font-weight: 800; color: var(--color-primary); margin-bottom: 8px; text-transform: uppercase;">🗺️ Mapas Temáticos</div>
-                            ${isAdmin ? `
-                            <div style="display:flex;gap:5px;margin-bottom:7px;">
-                                <button type="button" class="map-mode-btn" onclick="changeMapTheme('kernel')">Kernel</button>
-                                <button type="button" class="map-mode-btn" onclick="changeMapTheme('pontos')">Pontos</button>
-                                <button type="button" class="map-mode-btn" onclick="changeMapTheme('ambos')">Ambos</button>
-                            </div>` : ''}
-                            <select id="mapThemeSelector" onchange="changeMapTheme(this.value)">
-                                <option value="kernel">🔥 Mapa de calor — risco alimentar</option>
-                                ${isAdmin ? `
-                                <option value="pontos">📍 Pontos individuais (admin)</option>
-                                <option value="nutricao">⚠️ Risco alimentar — pontos</option>
-                                <option value="transporte">🚶 Modais de acesso — pontos</option>
-                                <option value="idade">📊 Idade / densidade — pontos</option>
-                                <option value="serie">📚 Série escolar — pontos</option>
-                                <option value="origem">🌍 Origem — pontos</option>
-                                <option value="familia">🏠 Tipo de família — pontos</option>
-                                ` : ''}
+                            <select onchange="changeMapTheme(this.value)">
+                                <option value="nutricao">⚠️ Risco Alimentar</option>
+                                <option value="transporte">🚶 Modais de Acesso</option>
+                                <option value="idade">📊 Idade / Densidade</option>
+                                <option value="serie">📚 Série Escolar</option>
+                                <option value="origem">🌍 Origem (Nacionalidade)</option>
+                                <option value="familia">🏠 Tipo de Família</option>
                             </select>
                         `;
                         L.DomEvent.disableClickPropagation(container);
@@ -1190,6 +1187,28 @@
                     }
                 });
                 map.addControl(new ThemeControl());
+
+                // CONTROLE CUSTOMIZADO: VISUALIZAÇÃO DO MAPA (Pontos / Kernel / Ambos) — visível apenas ao administrador
+                var ViewControl = L.Control.extend({
+                    options: { position: 'topright' },
+                    onAdd: function () {
+                        var container = L.DomUtil.create('div', 'leaflet-bar leaflet-control map-view-control');
+                        container.innerHTML = `
+                            <div class="mvc-title" data-mvc="title"></div>
+                            <div class="mvc-btns">
+                                <button type="button" data-mode="points" data-mvc="points"></button>
+                                <button type="button" data-mode="kernel" data-mvc="kernel"></button>
+                                <button type="button" data-mode="both" data-mvc="both"></button>
+                            </div>`;
+                        L.DomEvent.disableClickPropagation(container);
+                        container.querySelectorAll('button').forEach(function (btn) {
+                            btn.addEventListener('click', function () { setMapView(btn.dataset.mode); });
+                        });
+                        return container;
+                    }
+                });
+                map.addControl(new ViewControl());
+                refreshMapViewLabels();
 
                 const schoolIcon = L.divIcon({
                     className: 'fizi-school-marker',
@@ -1216,7 +1235,7 @@
         }
         function exitAdmin() {
             if(confirm("Deseja sair do Modo Editor?")) {
-                isAdmin = false; document.getElementById('app-body').classList.remove('edit-mode'); toggleEditableElements(false); apiRequest('/api/logout',{method:'POST',body:JSON.stringify({})}).catch(()=>{});
+                isAdmin = false; mapViewMode = 'points'; document.getElementById('app-body').classList.remove('edit-mode'); toggleEditableElements(false); apiRequest('/api/logout',{method:'POST',body:JSON.stringify({})}).catch(()=>{}); applyMapView();
             }
         }
         function toggleEditableElements(isEditable) {
@@ -1479,7 +1498,6 @@
                 foodStats.week.b += dkB; foodStats.week.l += dkL; foodStats.week.d += dkD;
 
                 let mealsAtHome = dkB + dkL + dkD;
-                // Critério operacional já existente: até 1 das 3 refeições. Não há referência externa/validação indicada no código-fonte recebido.
                 let isCritical = mealsAtHome <= 1;
                 if(isCritical) countFoodCritical++;
 
@@ -1508,9 +1526,7 @@
                 }
             });
 
-            document.getElementById('critical-table-body').innerHTML = !isAdmin
-                ? `<tr><td colspan="6" class="p-8 text-center text-[var(--color-primary)] font-bold">${countFoodCritical} registro(s) classificados no critério operacional atual. A identificação individual é restrita ao administrador.</td></tr>`
-                : (criticalRowsHtml || `<tr><td colspan="6" class="p-8 text-center text-[var(--color-success)] font-bold">Nenhum dado crítico.</td></tr>`);
+            document.getElementById('critical-table-body').innerHTML = criticalRowsHtml || `<tr><td colspan="6" class="p-8 text-center text-[var(--color-success)] font-bold">Nenhum dado crítico.</td></tr>`;
 
             // Atualiza KPIs
             document.getElementById('kpi-total').innerText = totalRecords;
@@ -1559,62 +1575,90 @@
 
 
             // Plota o mapa e ajusta limites
-            changeMapTheme('kernel');
-            if(isAdmin && mapMarkers.length > 0) {
+            changeMapTheme('nutricao');
+            if(mapMarkers.length > 0) {
                 let group = new L.featureGroup(mapMarkers);
                 map.fitBounds(group.getBounds().pad(0.1));
             }
         }
 
+        // ===== Visualização do mapa: Pontos / Kernel / Ambos (administrador) =====
+        const MAP_VIEW_TEXT = {
+            pt: { title: '👁️ Visualização', points: 'Pontos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidade de domicílios', low: 'baixa', high: 'alta', riskNote: 'ponderado pelo risco alimentar', missing: 'Camada de kernel indisponível (biblioteca não carregou). Exibindo pontos.' },
+            en: { title: '👁️ View', points: 'Points', kernel: 'Kernel', both: 'Both', legend: 'Kernel map: household density', low: 'low', high: 'high', riskNote: 'weighted by food insecurity risk', missing: 'Kernel layer unavailable (library failed to load). Showing points.' },
+            es: { title: '👁️ Visualización', points: 'Puntos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidad de hogares', low: 'baja', high: 'alta', riskNote: 'ponderado por el riesgo alimentario', missing: 'Capa de kernel no disponible (la biblioteca no cargó). Mostrando puntos.' }
+        };
+        function mapViewText() { return MAP_VIEW_TEXT[(typeof currentLang !== 'undefined' && MAP_VIEW_TEXT[currentLang]) ? currentLang : 'pt']; }
+        function refreshMapViewLabels() {
+            const control = document.querySelector('.map-view-control');
+            if (!control) return;
+            const t = mapViewText();
+            control.querySelectorAll('[data-mvc]').forEach(function (el) {
+                el.textContent = t[el.dataset.mvc];
+            });
+            control.querySelectorAll('button').forEach(function (btn) {
+                btn.classList.toggle('on', btn.dataset.mode === mapViewMode);
+            });
+        }
+        function setMapView(mode) {
+            if (!isAdmin) return; // apenas o administrador escolhe; usuários veem sempre os pontos
+            if (!['points', 'kernel', 'both'].includes(mode)) return;
+            mapViewMode = mode;
+            applyMapView();
+        }
+        function applyMapView() {
+            if (!map) return;
+            const mode = isAdmin ? mapViewMode : 'points';
+            const wantPoints = mode === 'points' || mode === 'both';
+            const wantKernel = mode === 'kernel' || mode === 'both';
+
+            // Pontos
+            mapMarkers.forEach(function (m) {
+                if (wantPoints) { if (!map.hasLayer(m)) m.addTo(map); }
+                else if (map.hasLayer(m)) map.removeLayer(m);
+            });
+
+            // Kernel (mapa de calor por densidade)
+            if (mapKernelLayer) { map.removeLayer(mapKernelLayer); mapKernelLayer = null; }
+            const oldNote = document.getElementById('map-kernel-legend');
+            if (oldNote) oldNote.remove();
+
+            let kernelMissing = false;
+            if (wantKernel) {
+                if (typeof L.heatLayer !== 'function') {
+                    kernelMissing = true;
+                    mapMarkers.forEach(function (m) { if (!map.hasLayer(m)) m.addTo(map); });
+                } else {
+                    const byRisk = currentMapTheme === 'nutricao';
+                    const pts = (window.spatialFeatures || []).map(function (f) {
+                        return [f.lat, f.lng, byRisk ? (f.isCritical ? 1 : 0.25) : 1];
+                    });
+                    mapKernelLayer = L.heatLayer(pts, {
+                        radius: 28, blur: 22, maxZoom: 17, minOpacity: 0.35,
+                        gradient: { 0.2: '#2b83ba', 0.4: '#abdda4', 0.6: '#ffffbf', 0.8: '#fdae61', 1.0: '#d7191c' }
+                    }).addTo(map);
+                }
+                const legend = document.getElementById('map-legend-container');
+                if (legend) {
+                    const t = mapViewText();
+                    const note = document.createElement('div');
+                    note.id = 'map-kernel-legend';
+                    note.className = 'flex items-center gap-2';
+                    note.innerHTML = kernelMissing
+                        ? `<span class="text-gray-500 italic">${t.missing}</span>`
+                        : `<span>${t.legend}${currentMapTheme === 'nutricao' ? ' (' + t.riskNote + ')' : ''}</span><span>${t.low}</span><span class="map-kernel-ramp"></span><span>${t.high}</span>`;
+                    legend.appendChild(note);
+                }
+            }
+            refreshMapViewLabels();
+        }
+
         // Função Master de Mapas Temáticos Interativos e Legendas
         function changeMapTheme(theme) {
-            // Usuários comuns visualizam somente a superfície agregada (kernel).
-            // Pontos individuais e mapas temáticos por registro ficam restritos ao administrador.
-            if (!isAdmin && theme !== 'kernel') theme = 'kernel';
-            if (!['kernel', 'pontos', 'ambos', 'nutricao', 'transporte', 'idade', 'serie', 'origem', 'familia'].includes(theme)) {
-                theme = 'kernel';
-            }
-
             currentMapTheme = theme;
-            const themeSelector = document.getElementById('mapThemeSelector');
-            if (themeSelector && ['kernel', 'pontos', 'nutricao', 'transporte', 'idade', 'serie', 'origem', 'familia'].includes(theme)) themeSelector.value = theme;
+            
             mapMarkers.forEach(m => map.removeLayer(m));
             mapMarkers = [];
-            if (riskHeatLayer && map.hasLayer(riskHeatLayer)) map.removeLayer(riskHeatLayer);
-            riskHeatLayer = null;
-
-            const legendContainer = document.getElementById('map-legend-container');
-
-            // Kernel de densidade: agrega espacialmente os registros classificados como críticos.
-            if (theme === 'kernel' || theme === 'ambos') {
-                if (typeof L.heatLayer !== 'function') {
-                    legendContainer.innerHTML = '<span>Não foi possível carregar o componente do mapa de calor.</span>';
-                    return;
-                }
-                const criticalLocations = window.spatialFeatures
-                    .filter(feat => Number.isFinite(Number(feat.lat)) &&
-                                     Number.isFinite(Number(feat.lng)) && feat.isCritical)
-                    .map(feat => [Number(feat.lat), Number(feat.lng), 1]);
-
-                riskHeatLayer = L.heatLayer(criticalLocations, {
-                    radius: 28,
-                    blur: 22,
-                    maxZoom: 17,
-                    max: 1,
-                    minOpacity: 0.25,
-                    gradient: { 0.20: '#2c7bb6', 0.45: '#abd9e9', 0.65: '#ffffbf', 0.82: '#fdae61', 1.0: '#d7191c' }
-                }).addTo(map);
-
-                legendContainer.innerHTML = `
-                    <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#2c7bb6"></span><span>Menor concentração</span></div>
-                    <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#fdae61"></span><span>Maior concentração</span></div>
-                    <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#d7191c"></span><span>Concentração mais elevada</span></div>
-                    <div class="w-full text-center mt-1">Mapa agregado: não exibe pontos ou identificação individual.</div>
-                `;
-                if (theme === 'kernel') return;
-            }
-
-            if (!isAdmin) return;
 
             // Helper cores por indice
             function getColorByIndex(index) { return THEME_COLORS[index % THEME_COLORS.length]; }
@@ -1626,7 +1670,7 @@
             window.spatialFeatures.forEach(feat => {
                 let fillColor, radius, popupExtra;
 
-                if(theme === 'pontos' || theme === 'ambos' || theme === 'nutricao') {
+                if(theme === 'nutricao') {
                     fillColor = feat.isCritical ? '#ef4444' : '#E57C23';
                     radius = feat.isCritical ? 9 : 6;
                     popupExtra = `<b>Segurança Alimentar:</b> ${feat.mealsAtHome}/3 refeições`;
@@ -1659,16 +1703,16 @@
 
                 let marker = L.circleMarker([feat.lat, feat.lng], {
                     radius: radius, fillColor: fillColor, color: '#fff', weight: 1.5, opacity: 1, fillOpacity: 0.8
-                }).addTo(map).bindPopup(`<div style="font-family:'Outfit'"><b>${feat.name}</b><br>Origem: ${feat.origin}<br><br>${popupExtra}</div>`);
+                }).bindPopup(`<div style="font-family:'Outfit'"><b>${feat.name}</b><br>Origem: ${feat.origin}<br><br>${popupExtra}</div>`);
                 
                 mapMarkers.push(marker);
             });
 
             // Atualiza legendas HTML baseado no tema
-            if(theme === 'pontos' || theme === 'ambos' || theme === 'nutricao') {
-                const pointLegend = `<div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-[var(--color-primary)] block"></span> <span>Padrão</span></div><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-red-600 block"></span> <span>Crítico no critério atual</span></div><div class="w-full text-center mt-1">Critério implementado: acesso a até 1 das 3 refeições consideradas. O código-fonte fornecido não informa referência bibliográfica ou validação externa para esse limite.</div>`;
-                const kernelLegend = `<div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#2c7bb6"></span><span>Menor concentração</span></div><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#fdae61"></span><span>Maior concentração</span></div><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full" style="background:#d7191c"></span><span>Concentração mais elevada</span></div>`;
-                legendContainer.innerHTML = theme === 'ambos' ? kernelLegend + pointLegend : pointLegend;
+            const legendContainer = document.getElementById('map-legend-container');
+            setTimeout(applyMapView, 0); // aplica Pontos / Kernel / Ambos após a legenda do tema ser montada
+            if(theme === 'nutricao') {
+                legendContainer.innerHTML = `<div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-[var(--color-primary)] block"></span> <span>Padrão</span></div><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-red-600 block"></span> <span>Risco Severo</span></div>`;
             } else if (theme === 'transporte') {
                 legendContainer.innerHTML = `<div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-[#EBB02D] block"></span> <span>A Pé</span></div><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-[#025464] block"></span> <span>Transporte Público</span></div>`;
             } else if (theme === 'idade') {
@@ -2194,6 +2238,9 @@ function enterApp(role,name){
  heroScene.start();setTimeout(function(){if(window.map)map.invalidateSize();},350);
  gToast('Bem-vindo(a), '+(name||'')+'!');}
 async function gateLogout(){try{await apiRequest('/api/logout',{method:'POST',body:'{}'});}catch(e){}location.reload();}
+
+/* rótulos do controle de visualização do mapa acompanham o idioma */
+(function(){var _cl=changeLanguage;changeLanguage=function(l){var r=_cl.apply(this,arguments);try{refreshMapViewLabels();var o=document.getElementById('map-kernel-legend');if(o&&typeof applyMapView==='function'&&map)applyMapView();}catch(e){}return r;};})();
 
 /* permissões do perfil usuário */
 (function(){var _exp=exportFilteredData,_sw=switchTab,_aud=typeof runDataAudit==='function'?runDataAudit:null;
