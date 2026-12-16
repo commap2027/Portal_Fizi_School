@@ -353,9 +353,9 @@
         .custom-theme-control { padding:8px; border-radius:8px; }
         .custom-theme-control select { max-width:190px; font-size:11px; padding:6px; }
         .leaflet-control-layers { font-size:11px; }
-        /* Controle de visualização do mapa (Pontos / Kernel / Ambos) — exclusivo do administrador */
+        /* Controle de visualização do mapa (Pontos / Kernel / Ambos) — exclusivo da conta administradora (continua visível fora do modo editor) */
         .map-view-control { display:none; background:rgba(10,17,21,.97); border:1px solid var(--color-primary); border-radius:8px; padding:8px; color:#f3f6f8; box-shadow:0 4px 15px rgba(0,0,0,.5); }
-        .edit-mode .map-view-control { display:block; }
+        body.admin-account .map-view-control { display:block; }
         /* A regra global "canvas{max-width:100%}" zerava o canvas do kernel (painel do Leaflet tem largura 0) */
         .leaflet-container canvas.leaflet-heatmap-layer { max-width:none !important; max-height:none !important; }
         .map-view-control .mvc-title { font-size:11px; font-weight:800; color:var(--color-primary); margin-bottom:6px; text-transform:uppercase; }
@@ -1100,7 +1100,8 @@
         }
 
         // Estados Globais
-        let isAdmin = false;
+        let isAdmin = false;        // modo editor ativo
+        let isAdminAccount = false; // conta administradora logada (permanece mesmo após sair do modo editor)
         let chartInstances = {};
         let globalLastDataCache = null;
         let importedDatasets = [];
@@ -1124,7 +1125,7 @@
         window.spatialFeatures = []; 
         let currentMapTheme = 'nutricao';
         let mapKernelLayer = null;
-        let mapViewMode = 'points'; // 'points' | 'kernel' | 'both' (somente administrador altera)
+        let mapViewMode = 'points'; // 'points' | 'kernel' | 'both' (somente a conta administradora altera; usuário comum vê só o kernel)
 
         changeLanguage('pt');
 
@@ -1231,13 +1232,13 @@
         async function authenticate() {
             const user=document.getElementById('adminUser').value, password=document.getElementById('adminPass').value;
             try { await apiRequest('/api/login',{method:'POST',body:JSON.stringify({username:user,password})});
-              isAdmin=true; document.getElementById('app-body').classList.add('edit-mode'); toggleEditableElements(true); closeLogin();
+              isAdmin=true; isAdminAccount=true; document.body.classList.add('admin-account'); document.getElementById('app-body').classList.add('edit-mode'); toggleEditableElements(true); closeLogin();
               alert('Acesso administrativo autorizado.');
             } catch(e) { alert('Acesso negado: '+e.message); }
         }
         function exitAdmin() {
             if(confirm("Deseja sair do Modo Editor?")) {
-                isAdmin = false; mapViewMode = 'points'; document.getElementById('app-body').classList.remove('edit-mode'); toggleEditableElements(false); apiRequest('/api/logout',{method:'POST',body:JSON.stringify({})}).catch(()=>{}); applyMapView();
+                isAdmin = false; document.getElementById('app-body').classList.remove('edit-mode'); toggleEditableElements(false); apiRequest('/api/logout',{method:'POST',body:JSON.stringify({})}).catch(()=>{}); applyMapView();
             }
         }
         function toggleEditableElements(isEditable) {
@@ -1586,9 +1587,9 @@
 
         // ===== Visualização do mapa: Pontos / Kernel / Ambos (administrador) =====
         const MAP_VIEW_TEXT = {
-            pt: { title: '👁️ Visualização', points: 'Pontos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidade de domicílios', low: 'baixa', high: 'alta', riskNote: 'ponderado pelo risco alimentar', missing: 'Camada de kernel indisponível (biblioteca não carregou). Exibindo pontos.' },
-            en: { title: '👁️ View', points: 'Points', kernel: 'Kernel', both: 'Both', legend: 'Kernel map: household density', low: 'low', high: 'high', riskNote: 'weighted by food insecurity risk', missing: 'Kernel layer unavailable (library failed to load). Showing points.' },
-            es: { title: '👁️ Visualización', points: 'Puntos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidad de hogares', low: 'baja', high: 'alta', riskNote: 'ponderado por el riesgo alimentario', missing: 'Capa de kernel no disponible (la biblioteca no cargó). Mostrando puntos.' }
+            pt: { title: '👁️ Visualização', points: 'Pontos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidade de domicílios', low: 'baixa', high: 'alta', riskNote: 'ponderado pelo risco alimentar', missing: 'Camada de kernel indisponível (biblioteca não carregou). Exibindo pontos.', missingUser: 'Camada de kernel indisponível (biblioteca não carregou).' },
+            en: { title: '👁️ View', points: 'Points', kernel: 'Kernel', both: 'Both', legend: 'Kernel map: household density', low: 'low', high: 'high', riskNote: 'weighted by food insecurity risk', missing: 'Kernel layer unavailable (library failed to load). Showing points.', missingUser: 'Kernel layer unavailable (library failed to load).' },
+            es: { title: '👁️ Visualización', points: 'Puntos', kernel: 'Kernel', both: 'Ambos', legend: 'Mapa de kernel: densidad de hogares', low: 'baja', high: 'alta', riskNote: 'ponderado por el riesgo alimentario', missing: 'Capa de kernel no disponible (la biblioteca no cargó). Mostrando puntos.', missingUser: 'Capa de kernel no disponible (la biblioteca no cargó).' }
         };
         function mapViewText() { return MAP_VIEW_TEXT[(typeof currentLang !== 'undefined' && MAP_VIEW_TEXT[currentLang]) ? currentLang : 'pt']; }
         function refreshMapViewLabels() {
@@ -1603,14 +1604,14 @@
             });
         }
         function setMapView(mode) {
-            if (!isAdmin) return; // apenas o administrador escolhe; usuários veem sempre os pontos
+            if (!isAdminAccount) return; // apenas a conta administradora escolhe; usuário comum vê sempre só o kernel
             if (!['points', 'kernel', 'both'].includes(mode)) return;
             mapViewMode = mode;
             applyMapView();
         }
         function applyMapView() {
             if (!map) return;
-            const mode = isAdmin ? mapViewMode : 'points';
+            const mode = isAdminAccount ? mapViewMode : 'kernel'; // usuário comum: somente kernel, nunca os pontos
             const wantPoints = mode === 'points' || mode === 'both';
             const wantKernel = mode === 'kernel' || mode === 'both';
 
@@ -1629,7 +1630,7 @@
             if (wantKernel) {
                 if (typeof L.heatLayer !== 'function') {
                     kernelMissing = true;
-                    mapMarkers.forEach(function (m) { if (!map.hasLayer(m)) m.addTo(map); });
+                    if (isAdminAccount) mapMarkers.forEach(function (m) { if (!map.hasLayer(m)) m.addTo(map); }); // fallback com pontos só para o admin
                 } else {
                     const byRisk = currentMapTheme === 'nutricao';
                     const pts = (window.spatialFeatures || []).map(function (f) {
@@ -1649,7 +1650,7 @@
                     note.id = 'map-kernel-legend';
                     note.className = 'flex items-center gap-2';
                     note.innerHTML = kernelMissing
-                        ? `<span class="text-gray-500 italic">${t.missing}</span>`
+                        ? `<span class="text-gray-500 italic">${isAdminAccount ? t.missing : t.missingUser}</span>`
                         : `<span>${t.legend}${currentMapTheme === 'nutricao' ? ' (' + t.riskNote + ')' : ''}</span><span>${t.low}</span><span class="map-kernel-ramp"></span><span>${t.high}</span>`;
                     legend.appendChild(note);
                 }
@@ -2234,6 +2235,8 @@ async function gRegister(ev){ev.preventDefault();var f=ev.target;gMsg('gMsgUp','
 
 function enterApp(role,name){
  document.body.classList.toggle('role-user',role!=='admin');
+ isAdminAccount=(role==='admin');document.body.classList.toggle('admin-account',isAdminAccount);
+ try{applyMapView();}catch(e){}
  if(role==='admin'){isAdmin=true;document.getElementById('app-body').classList.add('edit-mode');toggleEditableElements(true);}
  document.getElementById('gate').classList.add('g-off');gateScene.stop();gStop();
  loadDatasetsLocal();
